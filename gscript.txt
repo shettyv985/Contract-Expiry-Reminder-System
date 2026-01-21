@@ -1,0 +1,223 @@
+/******************************
+ * Contract Expiry Reminder System
+ * Monitors contract expiry dates and sends email reminders
+ * when contracts are 30 days or less from expiry
+ * Runs once daily via time-based trigger
+ ******************************/
+
+/**
+ * MAIN FUNCTION: Check all contracts and send reminders if needed
+ * This should be set up to run daily via trigger
+ */
+function checkContractExpiry() {
+  Logger.log(`\n🚀 Starting Contract Expiry Check - ${new Date().toISOString()}\n`);
+  
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getActiveSheet();
+  
+  // Get all data from the sheet
+  const data = sheet.getDataRange().getValues();
+  
+  // Skip header row (row 0)
+  // Columns: Client Name (0) | Contract Expiry (1) | SID Email (2) | CC (3)
+  for (let i = 1; i < data.length; i++) {
+    const clientName = data[i][0];
+    const contractExpiry = data[i][1];
+    const sidEmail = data[i][2];
+    const ccField = data[i][3];
+    
+    Logger.log(`\n========================================`);
+    Logger.log(`Row ${i + 1}: ${clientName || 'No Name'}`);
+    Logger.log(`========================================`);
+    
+    // Skip rows with missing critical data
+    if (!clientName || !contractExpiry || !sidEmail) {
+      Logger.log(`⏭️ Skipping - Missing required data`);
+      Logger.log(`   Client Name: ${clientName || 'MISSING'}`);
+      Logger.log(`   Contract Expiry: ${contractExpiry || 'MISSING'}`);
+      Logger.log(`   SID Email: ${sidEmail || 'MISSING'}`);
+      continue;
+    }
+    
+    // Parse the contract expiry date
+    let expiryDate;
+    try {
+      if (contractExpiry instanceof Date) {
+        expiryDate = contractExpiry;
+      } else {
+        expiryDate = new Date(contractExpiry);
+      }
+      
+      // Validate date
+      if (isNaN(expiryDate.getTime())) {
+        Logger.log(`❌ Invalid date format for ${clientName}: ${contractExpiry}`);
+        continue;
+      }
+    } catch (err) {
+      Logger.log(`❌ Error parsing date for ${clientName}: ${err}`);
+      continue;
+    }
+    
+    // Calculate days remaining
+    const today = new Date();
+    today.setHours(0, 0, 0, 0); // Reset time to start of day
+    expiryDate.setHours(0, 0, 0, 0); // Reset time to start of day
+    
+    const timeDiff = expiryDate - today;
+    const daysRemaining = Math.ceil(timeDiff / (1000 * 60 * 60 * 24));
+    
+    Logger.log(`📅 Contract Expiry: ${formatDate(expiryDate)}`);
+    Logger.log(`⏱️  Days Remaining: ${daysRemaining}`);
+    
+    // Check if contract is expiring within 30 days
+    if (daysRemaining <= 30 && daysRemaining >= 0) {
+      Logger.log(`⚠️  CONTRACT EXPIRING SOON!`);
+      
+      // Parse CC emails
+      let ccEmails = [];
+      if (ccField && String(ccField).trim()) {
+        ccEmails = String(ccField)
+          .split(',')
+          .map(e => e.trim())
+          .filter(e => e.length > 0 && e.includes('@'));
+        
+        if (ccEmails.length > 0) {
+          Logger.log(`📧 CC Recipients: ${ccEmails.join(', ')}`);
+        }
+      }
+      
+      // Send reminder email
+      const emailSent = sendExpiryReminderEmail(
+        sidEmail,
+        ccEmails,
+        clientName,
+        expiryDate,
+        daysRemaining
+      );
+      
+      if (emailSent) {
+        Logger.log(`✅ Reminder email sent successfully`);
+      } else {
+        Logger.log(`❌ Failed to send reminder email`);
+      }
+      
+    } else if (daysRemaining < 0) {
+      Logger.log(`⚠️  Contract ALREADY EXPIRED (${Math.abs(daysRemaining)} days ago)`);
+    } else {
+      Logger.log(`✓ Contract has ${daysRemaining} days remaining (no reminder needed)`);
+    }
+  }
+  
+  Logger.log(`\n✅ CONTRACT EXPIRY CHECK COMPLETED\n`);
+}
+
+/**
+ * Send contract expiry reminder email
+ */
+function sendExpiryReminderEmail(sidEmail, ccEmails, clientName, expiryDate, daysRemaining) {
+  const subject = `Contract Expiry Reminder – ${clientName}`;
+  
+  const formattedDate = formatDate(expiryDate);
+  
+  let urgencyNote = '';
+  if (daysRemaining <= 7) {
+    urgencyNote = `<p style="color: #d93025; font-weight: bold;">⚠️ URGENT: Only ${daysRemaining} day${daysRemaining !== 1 ? 's' : ''} remaining!</p>`;
+  } else if (daysRemaining <= 14) {
+    urgencyNote = `<p style="color: #f29900; font-weight: bold;">⚠️ Action Required: ${daysRemaining} days remaining</p>`;
+  }
+  
+  const htmlBody = `${urgencyNote}
+<p>Hello,</p>
+
+<p>This is a reminder that the contract for <strong>${clientName}</strong> is nearing expiry.</p>
+
+<p>The contract will expire on <strong>${formattedDate}</strong> (in ${daysRemaining} day${daysRemaining !== 1 ? 's' : ''}).</p>
+
+<p>Please initiate the renewal process at the earliest.</p>
+
+<p>Regards,<br>
+Varun Shetty<br>
+Operations</p>`;
+
+  try {
+    const emailOptions = {
+      to: sidEmail,
+      subject: subject,
+      htmlBody: htmlBody
+    };
+    
+    // Add CC if there are any CC emails
+    if (ccEmails && ccEmails.length > 0) {
+      emailOptions.cc = ccEmails.join(',');
+      Logger.log(`📧 Sending to ${sidEmail} with CC: ${ccEmails.join(', ')}`);
+    } else {
+      Logger.log(`📧 Sending to ${sidEmail} (no CC)`);
+    }
+    
+    MailApp.sendEmail(emailOptions);
+    return true;
+  } catch (err) {
+    Logger.log(`❌ Failed to send email: ${err}`);
+    return false;
+  }
+}
+
+/**
+ * Format date as DD/MM/YYYY
+ */
+function formatDate(date) {
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = date.getFullYear();
+  return `${day}/${month}/${year}`;
+}
+
+/**
+ * Set up daily trigger to run at 9 AM
+ * Run this function once to create the trigger
+ */
+function setupDailyTrigger() {
+  // Delete any existing triggers for this function
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(trigger => {
+    if (trigger.getHandlerFunction() === 'checkContractExpiry') {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+  
+  // Create new daily trigger at 9 AM
+  ScriptApp.newTrigger('checkContractExpiry')
+    .timeBased()
+    .everyDays(1)
+    .atHour(9)
+    .create();
+  
+  Logger.log('✅ Daily trigger created: runs every day at 9 AM');
+}
+
+/**
+ * Manual test function - run this to test the script immediately
+ * This will check all contracts and send emails if conditions are met
+ */
+function testContractExpiryCheck() {
+  Logger.log('🧪 RUNNING TEST CHECK...\n');
+  checkContractExpiry();
+}
+
+/**
+ * Remove all triggers for this script
+ * Run this if you need to stop the automation
+ */
+function removeTriggers() {
+  const triggers = ScriptApp.getProjectTriggers();
+  let count = 0;
+  
+  triggers.forEach(trigger => {
+    if (trigger.getHandlerFunction() === 'checkContractExpiry') {
+      ScriptApp.deleteTrigger(trigger);
+      count++;
+    }
+  });
+  
+  Logger.log(`🗑️ Removed ${count} trigger(s)`);
+}
